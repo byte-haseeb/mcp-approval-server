@@ -25,6 +25,7 @@ A few more guarantees, all covered by tests:
 - Every step (proposed, approved, denied, executed, rejected) goes into an audit log with who did it.
 - Write tools check the ticket exists before creating a request, so people aren't asked to approve something impossible.
 - Input is validated with zod before it reaches a handler.
+- A rate limit per tool, off by default: pass `rateLimit: { limit, windowMs }` to the gate and each tool can only propose so many requests per window. An agent stuck in a loop gets told to try later instead of flooding the queue a person approves from, and every throttled proposal lands in the audit log.
 
 ## Demo
 
@@ -60,7 +61,7 @@ CI runs both, plus the demo, on every push.
 
 ## Layout
 
-- `src/approval.ts`: the approval gate (requests, expiry, argument hashing, audit log)
+- `src/approval.ts`: the approval gate (requests, expiry, argument hashing, rate limit, audit log)
 - `src/tools.ts`: tool handlers as plain functions, easy to test
 - `src/server.ts`: MCP wiring with `@modelcontextprotocol/sdk`
 - `src/tickets.ts`: the toy ticket store
