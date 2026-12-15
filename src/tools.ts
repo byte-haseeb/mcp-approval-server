@@ -15,16 +15,16 @@ export function createTools(store: TicketStore, gate: ApprovalGate) {
   function propose(tool: string, args: Record<string, unknown>, summary: string, check: () => void): ToolResult {
     try {
       check();
+      const req = gate.propose(tool, args, summary);
+      return ok({
+        status: "pending_approval",
+        request_id: req.id,
+        summary,
+        next: "Nothing has changed yet. A person has to approve this request, then call execute_request with this request_id.",
+      });
     } catch (e) {
       return fail(e);
     }
-    const req = gate.propose(tool, args, summary);
-    return ok({
-      status: "pending_approval",
-      request_id: req.id,
-      summary,
-      next: "Nothing has changed yet. A person has to approve this request, then call execute_request with this request_id.",
-    });
   }
 
   function requireTicket(id: string, mustBeOpen = false): void {
