@@ -15,7 +15,7 @@ export interface WriteRequest {
   reason?: string;
 }
 
-export type AuditEvent = "proposed" | "approved" | "denied" | "executed" | "rejected";
+export type AuditEvent = "proposed" | "approved" | "denied" | "executed" | "rejected" | "throttled";
 
 export interface AuditEntry {
   at: number;
@@ -27,11 +27,20 @@ export interface AuditEntry {
 
 export class ApprovalError extends Error {}
 
+export interface RateLimit {
+  /** Most requests one tool may propose inside the window. */
+  limit: number;
+  /** Window length in milliseconds. */
+  windowMs: number;
+}
+
 export interface GateOptions {
   /** How long a request stays valid, from when it was proposed. Default 15 minutes. */
   ttlMs?: number;
   /** Clock, injectable for tests. */
   now?: () => number;
+  /** Per-tool cap on proposals: at most `limit` in any `windowMs`. Off unless set. */
+  rateLimit?: RateLimit;
 }
 
 /** Stable hash of a flat argument object, so approved arguments can't be swapped later. */
@@ -51,13 +60,17 @@ export class ApprovalGate {
   private readonly requests = new Map<string, WriteRequest>();
   private readonly ttlMs: number;
   private readonly now: () => number;
+  private readonly rateLimit?: RateLimit;
+  private readonly proposals = new Map<string, number[]>();
 
   constructor(opts: GateOptions = {}) {
     this.ttlMs = opts.ttlMs ?? 15 * 60_000;
     this.now = opts.now ?? Date.now;
+    this.rateLimit = opts.rateLimit;
   }
 
   propose(tool: string, args: Record<string, unknown>, summary: string, by = "agent"): WriteRequest {
+    this.throttle(tool, by);
     const req: WriteRequest = {
       id: randomUUID(),
       tool,
@@ -122,6 +135,25 @@ export class ApprovalGate {
     if (reason) req.reason = reason;
     this.log(id, status, by, reason || req.summary);
     return { ...req };
+  }
+
+  /**
+   * Refuses a proposal when its tool already hit the rate limit. Every state
+   * counts against the limit, not just pending: a denied request an agent
+   * keeps re-proposing is exactly the flood this is for.
+   */
+  private throttle(tool: string, by: string): void {
+    if (!this.rateLimit) return;
+    const { limit, windowMs } = this.rateLimit;
+    const recent = (this.proposals.get(tool) ?? []).filter((t) => this.now() - t < windowMs);
+    if (recent.length >= limit) {
+      this.proposals.set(tool, recent);
+      const why = `${tool} was proposed ${limit} times in the last ${windowMs} ms; try again later`;
+      this.log("", "throttled", by, why);
+      throw new ApprovalError(why);
+    }
+    recent.push(this.now());
+    this.proposals.set(tool, recent);
   }
 
   private reject(id: string, by: string, why: string): never {
