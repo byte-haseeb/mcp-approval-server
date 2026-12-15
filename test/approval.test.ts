@@ -63,6 +63,49 @@ describe("write tools", () => {
   });
 });
 
+describe("rate limit", () => {
+  function limitedSetup(now: () => number) {
+    const store = new TicketStore(SAMPLE_TICKETS);
+    const gate = new ApprovalGate({ ttlMs: 60_000, now, rateLimit: { limit: 2, windowMs: 10_000 } });
+    return { store, gate, tools: createTools(store, gate) };
+  }
+
+  it("refuses the third request for one tool inside the window", () => {
+    const { gate, tools } = limitedSetup(() => 0);
+    expect(tools.assign_ticket({ id: "T-101", assignee: "sara" }).ok).toBe(true);
+    expect(tools.assign_ticket({ id: "T-101", assignee: "omar" }).ok).toBe(true);
+    expect(tools.assign_ticket({ id: "T-101", assignee: "li" })).toEqual({
+      ok: false,
+      error: "assign_ticket was proposed 2 times in the last 10000 ms; try again later",
+    });
+    expect(gate.audit[gate.audit.length - 1]).toMatchObject({ event: "throttled", by: "agent" });
+  });
+
+  it("counts each tool on its own", () => {
+    const { tools } = limitedSetup(() => 0);
+    tools.assign_ticket({ id: "T-101", assignee: "sara" });
+    tools.assign_ticket({ id: "T-101", assignee: "omar" });
+    expect(tools.close_ticket({ id: "T-101", reason: "fixed" }).ok).toBe(true);
+  });
+
+  it("lets the tool through again once the window has passed", () => {
+    let clock = 0;
+    const { tools } = limitedSetup(() => clock);
+    tools.assign_ticket({ id: "T-101", assignee: "sara" });
+    tools.assign_ticket({ id: "T-101", assignee: "omar" });
+    expect(tools.assign_ticket({ id: "T-102", assignee: "li" }).ok).toBe(false);
+    clock = 10_001;
+    expect(tools.assign_ticket({ id: "T-102", assignee: "li" }).ok).toBe(true);
+  });
+
+  it("is off unless configured", () => {
+    const { tools } = setup();
+    for (let i = 0; i < 20; i++) {
+      expect(tools.assign_ticket({ id: "T-101", assignee: "sara" }).ok).toBe(true);
+    }
+  });
+});
+
 describe("approval gate", () => {
   it("does not let the agent approve its own request", () => {
     const { gate } = setup();
