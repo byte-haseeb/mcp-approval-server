@@ -1,0 +1,234 @@
+<!doctype html>
+<!--
+  A ticket desk with no build step. The chat comes from AI Connect (one script tag from jsDelivr) and reads
+  this server's tools from /api/mcp. It answers on the visitor's own AI account, so the page holds no model key.
+  The panel beside it is the person's side: it lists what the model asked to change and posts the decision
+  to routes the model has no tool for.
+-->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Ticket desk: AI Connect chat with human approval</title>
+    <!-- A site key from https://plan.tensorpass.app/sites goes here as data-site-key="tpk_..." -->
+    <script src="https://cdn.jsdelivr.net/npm/@tensorpass/aiconnect-elements@0.1/dist/aiconnect-elements.js" defer></script>
+    <style>
+      body {
+        margin: 0;
+        background: var(--aic-ground, #fff);
+        color: var(--aic-ink, #16181d);
+        font-family: system-ui, sans-serif;
+      }
+
+      main {
+        display: grid;
+        grid-template-columns: minmax(0, 3fr) minmax(280px, 2fr);
+        gap: 24px;
+        max-width: 1120px;
+        margin: 0 auto;
+        padding: 32px 20px 80px;
+      }
+
+      header {
+        grid-column: 1 / -1;
+      }
+
+      h1 {
+        margin: 0 0 8px;
+        font-size: clamp(26px, 3.5vw, 36px);
+      }
+
+      h2 {
+        margin: 0 0 12px;
+        font-size: 18px;
+      }
+
+      p {
+        margin: 0;
+        color: var(--aic-muted, #5b6270);
+        line-height: 1.5;
+      }
+
+      aiconnect-chat {
+        --aic-inline-height: 620px;
+      }
+
+      aside {
+        display: grid;
+        gap: 24px;
+        align-content: start;
+      }
+
+      label {
+        display: grid;
+        gap: 4px;
+        margin-bottom: 12px;
+        font-size: 14px;
+      }
+
+      input {
+        padding: 8px 10px;
+        border: 1px solid var(--aic-border, #cfd4dc);
+        border-radius: 8px;
+        font: inherit;
+      }
+
+      ul {
+        display: grid;
+        gap: 10px;
+        margin: 0;
+        padding: 0;
+        list-style: none;
+      }
+
+      li {
+        padding: 12px;
+        border: 1px solid var(--aic-border, #cfd4dc);
+        border-radius: 12px;
+        font-size: 14px;
+        line-height: 1.4;
+      }
+
+      .status {
+        display: block;
+        margin-top: 4px;
+        color: var(--aic-muted, #5b6270);
+      }
+
+      .actions {
+        display: flex;
+        gap: 8px;
+        margin-top: 10px;
+      }
+
+      button {
+        min-height: 36px;
+        padding: 0 14px;
+        border: 1px solid var(--aic-border, #cfd4dc);
+        border-radius: 8px;
+        background: transparent;
+        color: inherit;
+        font: inherit;
+        cursor: pointer;
+      }
+
+      button.approve {
+        border-color: transparent;
+        background: #16181d;
+        color: #fff;
+      }
+
+      #panel-error {
+        color: #b42318;
+      }
+
+      @media (max-width: 800px) {
+        main {
+          grid-template-columns: minmax(0, 1fr);
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <h1>Ticket desk</h1>
+        <p>
+          The chat reads tickets freely. When it wants to close or assign one, it can only ask, and the request waits
+          in the panel until a person approves it.
+        </p>
+      </header>
+
+      <aiconnect-chat variant="inline" mcp="/api/mcp" heading="Ticket assistant" credit
+        system="You help a support team with its tickets. Read tickets with list_tickets and get_ticket whenever you need to. To close or assign a ticket, call close_ticket or assign_ticket, then tell the visitor that the request waits for a person to approve it in the panel on this page. Call execute_request only after request_status says approved. Never say a ticket changed before execute_request answered executed."
+        suggestions='["Which tickets are open?", "Close T-101, the gateway timeout was raised"]'
+        tool-labels='{"list_tickets": "Reading the tickets", "get_ticket": "Reading the ticket", "close_ticket": "Asking to close", "assign_ticket": "Asking to assign", "request_status": "Checking the approval", "execute_request": "Applying the approved change"}'></aiconnect-chat>
+
+      <aside>
+        <section aria-labelledby="approvals-heading">
+          <h2 id="approvals-heading">Waiting for a person</h2>
+          <label>
+            Your name, recorded in the audit log
+            <input id="approver" name="approver" autocomplete="name" />
+          </label>
+          <p id="panel-error" role="alert"></p>
+          <ul id="requests" aria-live="polite"></ul>
+        </section>
+        <section aria-labelledby="tickets-heading">
+          <h2 id="tickets-heading">Tickets</h2>
+          <ul id="tickets"></ul>
+        </section>
+      </aside>
+    </main>
+    <script>
+      const requestList = document.querySelector('#requests');
+      const ticketList = document.querySelector('#tickets');
+      const panelError = document.querySelector('#panel-error');
+      const approver = document.querySelector('#approver');
+
+      // Text from the model, such as a close reason, reaches the page through textContent only.
+      function element(tag, text, className) {
+        const node = document.createElement(tag);
+        node.textContent = text;
+        if (className) {
+          node.className = className;
+        }
+        return node;
+      }
+
+      async function decide(id, action) {
+        const response = await fetch(`/api/requests/${id}/${action}`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ by: approver.value }),
+        });
+        panelError.textContent = response.ok ? '' : (await response.json()).error;
+        await refresh();
+      }
+
+      function requestItem(request) {
+        const item = element('li', request.summary);
+        const by = request.decidedBy ? ` by ${request.decidedBy}` : '';
+        item.append(element('span', `${request.status}${by}`, 'status'));
+        if (request.status === 'pending') {
+          const actions = element('div', '', 'actions');
+          const approve = element('button', 'Approve', 'approve');
+          const deny = element('button', 'Deny');
+          approve.addEventListener('click', () => decide(request.id, 'approve'));
+          deny.addEventListener('click', () => decide(request.id, 'deny'));
+          actions.append(approve, deny);
+          item.append(actions);
+        }
+        return item;
+      }
+
+      function ticketItem(ticket) {
+        const item = element('li', `${ticket.id}: ${ticket.title}`);
+        const owner = ticket.assignee ? `, assigned to ${ticket.assignee}` : ', unassigned';
+        item.append(element('span', `${ticket.status}${owner}`, 'status'));
+        return item;
+      }
+
+      // The lists are redrawn only when their data changed, so a button under the pointer stays in place.
+      let drawn = '';
+      async function refresh() {
+        const [{ requests }, { tickets }] = await Promise.all([
+          fetch('/api/requests').then((response) => response.json()),
+          fetch('/api/tickets').then((response) => response.json()),
+        ]);
+        const data = JSON.stringify([requests, tickets]);
+        if (data === drawn) {
+          return;
+        }
+        drawn = data;
+        requestList.replaceChildren(...(requests.length > 0
+          ? requests.map(requestItem)
+          : [element('li', 'Nothing is waiting. Ask the chat to close or assign a ticket.')]));
+        ticketList.replaceChildren(...tickets.map(ticketItem));
+      }
+
+      refresh();
+      setInterval(() => refresh().catch(() => {}), 2000);
+    </script>
+  </body>
+</html>
