@@ -100,6 +100,16 @@ export class ApprovalGate {
     return { ...req };
   }
 
+  /** Every request, newest first, for the screen a person approves from. */
+  list(): WriteRequest[] {
+    return [...this.requests.values()]
+      .map((req) => {
+        this.expireIfStale(req);
+        return { ...req };
+      })
+      .sort((a, b) => b.createdAt - a.createdAt);
+  }
+
   /**
    * Marks an approved request as used. Throws unless it is approved, not
    * expired, not used before, and for exactly this tool and these arguments.
